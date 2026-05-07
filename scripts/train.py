@@ -1,4 +1,4 @@
-def train_go2(headless=True):
+def train_go2(headless=True, log_dir=None):
 
     import isaacgym
     assert isaacgym
@@ -7,8 +7,6 @@ def train_go2(headless=True):
     from go2_gym.envs.base.legged_robot_config import Cfg
     from go2_gym.envs.go2.go2_config import config_go2
     from go2_gym.envs.go2.velocity_tracking import VelocityTrackingEasyEnv
-
-    from ml_logger import logger
 
     from go2_gym_learn.ppo_cse import Runner
     from go2_gym.envs.wrappers.history_wrapper import HistoryWrapper
@@ -149,8 +147,6 @@ def train_go2(headless=True):
     Cfg.rewards.only_positive_rewards_ji22_style = True
     Cfg.rewards.sigma_rew_neg = 0.02
 
-
-
     Cfg.commands.lin_vel_x = [-1.0, 1.0]
     Cfg.commands.lin_vel_y = [-0.6, 0.6]
     Cfg.commands.ang_vel_yaw = [-1.0, 1.0]
@@ -162,7 +158,7 @@ def train_go2(headless=True):
     Cfg.commands.gait_duration_cmd_range = [0.5, 0.5]
     Cfg.commands.footswing_height_range = [0.03, 0.35]
     Cfg.commands.body_pitch_range = [-0.4, 0.4]
-    Cfg.commands.body_roll_range = [-0.0, 0.0]
+    Cfg.commands.body_roll_range = [-0.2, 0.2]
     Cfg.commands.stance_width_range = [0.10, 0.45]
     Cfg.commands.stance_length_range = [0.35, 0.45]
 
@@ -177,7 +173,7 @@ def train_go2(headless=True):
     Cfg.commands.limit_gait_duration = [0.5, 0.5]
     Cfg.commands.limit_footswing_height = [0.03, 0.35]
     Cfg.commands.limit_body_pitch = [-0.4, 0.4]
-    Cfg.commands.limit_body_roll = [-0.0, 0.0]
+    Cfg.commands.limit_body_roll = [-0.2, 0.2]
     Cfg.commands.limit_stance_width = [0.10, 0.45]
     Cfg.commands.limit_stance_length = [0.35, 0.45]
 
@@ -205,53 +201,38 @@ def train_go2(headless=True):
     Cfg.commands.binary_phases = True
     Cfg.commands.gaitwise_curricula = True
 
-    env = VelocityTrackingEasyEnv(sim_device='cuda:0', headless=False, cfg=Cfg)
+    # Save training hyperparameters as JSON (after isaacgym + torch are imported)
+    import json
+    def _serializable(d):
+        return {k: v for k, v in d.items() if not k.startswith('_') and isinstance(v, (int, float, str, bool, list, type(None)))}
+    hparams = {
+        'AC_Args': _serializable(vars(AC_Args)),
+        'PPO_Args': _serializable(vars(PPO_Args)),
+        'RunnerArgs': _serializable(vars(RunnerArgs)),
+    }
+    with open(os.path.join(log_dir, 'hparams.json'), 'w') as f:
+        json.dump(hparams, f, indent=2)
 
-    # log the experiment parameters
-    logger.log_params(AC_Args=vars(AC_Args), PPO_Args=vars(PPO_Args), RunnerArgs=vars(RunnerArgs),
-                      Cfg=vars(Cfg))
-
+    env = VelocityTrackingEasyEnv(sim_device='cuda:0', headless=headless, cfg=Cfg)
     env = HistoryWrapper(env)
     gpu_id = 0
-    runner = Runner(env, device=f"cuda:{gpu_id}")
+    runner = Runner(env, device=f"cuda:{gpu_id}", log_dir=log_dir)
     runner.learn(num_learning_iterations=100000, init_at_random_ep_len=True, eval_freq=100)
 
 
 if __name__ == '__main__':
+    import os
+    from datetime import datetime, timezone
     from pathlib import Path
-    from ml_logger import logger
     from go2_gym import MINI_GYM_ROOT_DIR
 
     stem = Path(__file__).stem
-    logger.configure(logger.utcnow(f'gait-conditioned-agility/%Y-%m-%d/{stem}/%H%M%S.%f'),
-                     root=Path(f"{MINI_GYM_ROOT_DIR}/runs").resolve(), )
-    logger.log_text("""
-                charts: 
-                - yKey: train/episode/rew_total/mean
-                  xKey: iterations
-                - yKey: train/episode/rew_tracking_lin_vel/mean
-                  xKey: iterations
-                - yKey: train/episode/rew_tracking_contacts_shaped_force/mean
-                  xKey: iterations
-                - yKey: train/episode/rew_action_smoothness_1/mean
-                  xKey: iterations
-                - yKey: train/episode/rew_action_smoothness_2/mean
-                  xKey: iterations
-                - yKey: train/episode/rew_tracking_contacts_shaped_vel/mean
-                  xKey: iterations
-                - yKey: train/episode/rew_orientation_control/mean
-                  xKey: iterations
-                - yKey: train/episode/rew_dof_pos/mean
-                  xKey: iterations
-                - yKey: train/episode/command_area_trot/mean
-                  xKey: iterations
-                - yKey: train/episode/max_terrain_height/mean
-                  xKey: iterations
-                - type: video
-                  glob: "videos/*.mp4"
-                - yKey: adaptation_loss/mean
-                  xKey: iterations
-                """, filename=".charts.yml", dedent=True)
+    now = datetime.now(timezone.utc).strftime('%Y-%m-%d/%H%M%S.%f')
+    log_dir = str(Path(f"{MINI_GYM_ROOT_DIR}/runs/gait-conditioned-agility/{now}/{stem}").resolve())
+    Path(log_dir).mkdir(parents=True, exist_ok=True)
+
+    print(f"Logging to: {log_dir}")
+    print(f"Run TensorBoard with: tensorboard --logdir {Path(log_dir).parent.parent.parent}")
 
     # to see the environment rendering, set headless=False
-    train_go2(headless=False)
+    train_go2(headless=True, log_dir=log_dir)

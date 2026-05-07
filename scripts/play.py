@@ -30,8 +30,15 @@ def load_policy(logdir):
 
 
 def load_env(label, headless=False):
-    dirs = glob.glob(f"../runs/{label}/*")
-    logdir = sorted(dirs)[0]
+    import os
+    from go2_gym import MINI_GYM_ROOT_DIR
+
+    run_path = os.path.join(MINI_GYM_ROOT_DIR, 'runs', label)
+    if os.path.islink(run_path) or os.path.isdir(run_path):
+        logdir = os.path.realpath(run_path)
+    else:
+        dirs = glob.glob(f"../runs/{label}/*")
+        logdir = sorted(dirs)[0]
 
     with open(logdir + "/parameters.pkl", 'rb') as file:
         pkl_cfg = pkl.load(file)
@@ -80,25 +87,15 @@ def load_env(label, headless=False):
     env = VelocityTrackingEasyEnv(sim_device='cuda:0', headless=False, cfg=Cfg)
     env = HistoryWrapper(env)
 
-    # load policy
-    from ml_logger import logger
-    from go2_gym_learn.ppo_cse.actor_critic import ActorCritic
-
     policy = load_policy(logdir)
 
     return env, policy
 
 
 def play_go2(headless=True):
-    from ml_logger import logger
-
-    from pathlib import Path
-    from go2_gym import MINI_GYM_ROOT_DIR
-    import glob
-    import os
-
-    # label = "gait-conditioned-agility/pretrain-v0/train"
-    label = "gait-conditioned-agility/pretrain-go2/train"
+    # label = "latest-run" to use the most recent training run
+    # label = "gait-conditioned-agility/pretrain-go2/train" for legacy ml_logger runs
+    label = "latest-run"
 
 
     env, policy = load_env(label, headless=headless)

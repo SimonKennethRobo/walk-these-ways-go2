@@ -3,6 +3,13 @@ import torch
 from params_proto import Meta
 from typing import Union
 
+
+def _cfg_to_dict(obj):
+    if not isinstance(obj, type):
+        return obj
+    return {k: _cfg_to_dict(v) for k, v in vars(obj).items()
+            if not k.startswith('_') and not (callable(v) and not isinstance(v, type))}
+
 from go2_gym.envs.base.legged_robot import LeggedRobot
 from go2_gym.envs.base.legged_robot_config import Cfg
 
@@ -15,7 +22,7 @@ class VelocityTrackingEasyEnv(LeggedRobot):
             cfg.env.num_envs = num_envs
 
         sim_params = gymapi.SimParams()
-        gymutil.parse_sim_config(vars(cfg.sim), sim_params)
+        gymutil.parse_sim_config(_cfg_to_dict(cfg.sim), sim_params)
         super().__init__(cfg, sim_params, physics_engine, sim_device, headless, eval_cfg, initial_dynamics_dict)
 
 
