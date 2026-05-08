@@ -1,18 +1,22 @@
+import isaacgym
+
+assert isaacgym
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+
+import torch
+
+from go2_gym.envs.base.legged_robot_config import Cfg
+from go2_gym.envs.go2.go2_config import config_go2
+from go2_gym.envs.go2.velocity_tracking import VelocityTrackingEasyEnv
+from go2_gym.envs.wrappers.history_wrapper import HistoryWrapper
+from go2_gym_learn.ppo_cse import Runner, RunnerArgs
+from go2_gym_learn.ppo_cse.actor_critic import AC_Args
+from go2_gym_learn.ppo_cse.ppo import PPO_Args
+
+
 def train_go2(headless=True, log_dir=None):
-
-    import isaacgym
-    assert isaacgym
-    import torch
-
-    from go2_gym.envs.base.legged_robot_config import Cfg
-    from go2_gym.envs.go2.go2_config import config_go2
-    from go2_gym.envs.go2.velocity_tracking import VelocityTrackingEasyEnv
-
-    from go2_gym_learn.ppo_cse import Runner
-    from go2_gym.envs.wrappers.history_wrapper import HistoryWrapper
-    from go2_gym_learn.ppo_cse.actor_critic import AC_Args
-    from go2_gym_learn.ppo_cse.ppo import PPO_Args
-    from go2_gym_learn.ppo_cse import RunnerArgs
 
     config_go2(Cfg)
 
@@ -96,8 +100,8 @@ def train_go2(headless=True, log_dir=None):
     Cfg.terrain.mesh_type = "trimesh"  # "heightfield" # none, plane, heightfield or trimesh
     Cfg.terrain.num_cols = 30
     Cfg.terrain.num_rows = 30
-    Cfg.terrain.terrain_width = 1.0 # 5.0
-    Cfg.terrain.terrain_length = 1.0 # 5.0
+    Cfg.terrain.terrain_width = 1.0  # 5.0
+    Cfg.terrain.terrain_length = 1.0  # 5.0
     Cfg.terrain.x_init_range = 0.2
     Cfg.terrain.y_init_range = 0.2
     Cfg.terrain.teleport_thresh = 0.3
@@ -136,8 +140,8 @@ def train_go2(headless=True, log_dir=None):
     Cfg.reward_scales.feet_air_time = 0.0
     Cfg.reward_scales.hop_symmetry = 0.0
     Cfg.rewards.kappa_gait_probs = 0.07
-    Cfg.rewards.gait_force_sigma = 100.
-    Cfg.rewards.gait_vel_sigma = 10.
+    Cfg.rewards.gait_force_sigma = 100.0
+    Cfg.rewards.gait_vel_sigma = 10.0
     Cfg.reward_scales.tracking_contacts_shaped_force = 4.0
     Cfg.reward_scales.tracking_contacts_shaped_vel = 4.0
     Cfg.reward_scales.collision = -5.0
@@ -203,31 +207,34 @@ def train_go2(headless=True, log_dir=None):
 
     # Save training hyperparameters as JSON (after isaacgym + torch are imported)
     import json
+
     def _serializable(d):
-        return {k: v for k, v in d.items() if not k.startswith('_') and isinstance(v, (int, float, str, bool, list, type(None)))}
+        return {
+            k: v
+            for k, v in d.items()
+            if not k.startswith("_") and isinstance(v, (int, float, str, bool, list, type(None)))
+        }
+
     hparams = {
-        'AC_Args': _serializable(vars(AC_Args)),
-        'PPO_Args': _serializable(vars(PPO_Args)),
-        'RunnerArgs': _serializable(vars(RunnerArgs)),
+        "AC_Args": _serializable(vars(AC_Args)),
+        "PPO_Args": _serializable(vars(PPO_Args)),
+        "RunnerArgs": _serializable(vars(RunnerArgs)),
     }
-    with open(os.path.join(log_dir, 'hparams.json'), 'w') as f:
+    with open(os.path.join(log_dir, "hparams.json"), "w") as f:
         json.dump(hparams, f, indent=2)
 
-    env = VelocityTrackingEasyEnv(sim_device='cuda:0', headless=headless, cfg=Cfg)
+    env = VelocityTrackingEasyEnv(sim_device="cuda:0", headless=headless, cfg=Cfg)
     env = HistoryWrapper(env)
     gpu_id = 0
     runner = Runner(env, device=f"cuda:{gpu_id}", log_dir=log_dir)
     runner.learn(num_learning_iterations=100000, init_at_random_ep_len=True, eval_freq=100)
 
 
-if __name__ == '__main__':
-    import os
-    from datetime import datetime, timezone
-    from pathlib import Path
+if __name__ == "__main__":
     from go2_gym import MINI_GYM_ROOT_DIR
 
     stem = Path(__file__).stem
-    now = datetime.now(timezone.utc).strftime('%Y-%m-%d/%H%M%S.%f')
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d/%H%M%S.%f")
     log_dir = str(Path(f"{MINI_GYM_ROOT_DIR}/runs/gait-conditioned-agility/{now}/{stem}").resolve())
     Path(log_dir).mkdir(parents=True, exist_ok=True)
 
