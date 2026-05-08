@@ -1,13 +1,15 @@
 # License: see [LICENSE, LICENSES/rsl_rl/LICENSE]
 
 import time
-from collections import deque
-
-import torch
-from ml_logger import logger
-from params_proto import PrefixProto
-import os
+import shutil
+import pickle
+from collections import deque, defaultdict
 import copy
+import os
+
+import numpy as np
+import torch
+from params_proto import PrefixProto
 
 from .actor_critic import ActorCritic
 from .rollout_storage import RolloutStorage
@@ -59,22 +61,33 @@ class RunnerArgs(PrefixProto, cli=False):
     resume = False
     load_run = -1  # -1 = last run
     checkpoint = -1  # -1 = last saved model
-    resume_path = None  # updated from load_run and chkpt
+    resume_path = None  # path to checkpoint file (ac_weights_last.pt)
 
 
 class Runner:
 
-    def __init__(self, env, device='cpu'):
+    def __init__(self, env, device='cpu', log_dir=None):
         from .ppo import PPO
+        from torch.utils.tensorboard import SummaryWriter
 
         self.device = device
         self.env = env
 
+        if log_dir is None:
+            from datetime import datetime, timezone
+            now = datetime.now(timezone.utc).strftime('%Y-%m-%d/%H%M%S')
+            log_dir = os.path.join(MINI_GYM_ROOT_DIR, 'runs', f'run_{now}')
+
+        self.log_dir = log_dir
+        os.makedirs(log_dir, exist_ok=True)
+        os.makedirs(os.path.join(log_dir, 'checkpoints'), exist_ok=True)
+        self.writer = SummaryWriter(log_dir=log_dir)
+
         actor_critic = ActorCritic(self.env.num_obs,
-                                      self.env.num_privileged_obs,
-                                      self.env.num_obs_history,
-                                      self.env.num_actions,
-                                      ).to(self.device)
+                                   self.env.num_privileged_obs,
+                                   self.env.num_obs_history,
+                                   self.env.num_actions,
+                                   ).to(self.device)
         self.alg = PPO(actor_critic, device=self.device)
         self.num_steps_per_env = RunnerArgs.num_steps_per_env
 
@@ -90,17 +103,13 @@ class Runner:
         self.env.reset()
 
     def learn(self, num_learning_iterations, init_at_random_ep_len=False, eval_freq=100, eval_expert=False):
-        from ml_logger import logger
-        # initialize writer
-        assert logger.prefix, "you will overwrite the entire instrument server"
-
-        logger.start('start', 'epoch', 'episode', 'run', 'step')
+        start_time = time.time()
+        epoch_time = time.time()
 
         if init_at_random_ep_len:
             self.env.episode_length_buf = torch.randint_like(self.env.episode_length_buf,
                                                              high=int(self.env.max_episode_length))
 
-        # split train and test envs
         num_train_envs = self.env.num_train_envs
 
         obs_dict = self.env.get_observations()
@@ -115,6 +124,10 @@ class Runner:
         lenbuffer_eval = deque(maxlen=100)
         cur_reward_sum = torch.zeros(self.env.num_envs, dtype=torch.float, device=self.device)
         cur_episode_length = torch.zeros(self.env.num_envs, dtype=torch.float, device=self.device)
+
+        train_metrics = defaultdict(list)
+        eval_metrics = defaultdict(list)
+        curriculum_dir = os.path.join(self.log_dir, 'curriculum')
 
         if hasattr(self.env, "curriculum"):
             caches.__init__(curriculum_bins=len(self.env.curriculum))
@@ -143,12 +156,18 @@ class Runner:
                     self.alg.process_env_step(rewards[:num_train_envs], dones[:num_train_envs], infos)
 
                     if 'train/episode' in infos:
-                        with logger.Prefix(metrics="train/episode"):
-                            logger.store_metrics(**infos['train/episode'])
+                        for k, v in infos['train/episode'].items():
+                            try:
+                                train_metrics[k].append(float(v) if not hasattr(v, 'item') else v.item())
+                            except Exception:
+                                pass
 
                     if 'eval/episode' in infos:
-                        with logger.Prefix(metrics="eval/episode"):
-                            logger.store_metrics(**infos['eval/episode'])
+                        for k, v in infos['eval/episode'].items():
+                            try:
+                                eval_metrics[k].append(float(v) if not hasattr(v, 'item') else v.item())
+                            except Exception:
+                                pass
 
                     if 'curriculum' in infos:
                         curr_bins_train = infos['curriculum']['reset_train_env_bins']
@@ -195,74 +214,75 @@ class Runner:
                     self.env.reset_evaluation_envs()
 
                 if it % eval_freq == 0:
-                    logger.save_pkl({"iteration": it,
-                                     **caches.slot_cache.get_summary(),
-                                     **caches.dist_cache.get_summary()},
-                                    path=f"curriculum/info.pkl", append=True)
+                    os.makedirs(curriculum_dir, exist_ok=True)
+                    entry = {"iteration": it,
+                             **caches.slot_cache.get_summary(),
+                             **caches.dist_cache.get_summary()}
+                    with open(os.path.join(curriculum_dir, 'info.pkl'), 'ab') as f:
+                        pickle.dump(entry, f)
 
             mean_value_loss, mean_surrogate_loss, mean_adaptation_module_loss = self.alg.update()
-
-            logger.store_metrics(
-                time_elapsed=logger.since('start'),
-                time_iter=logger.split('epoch'),
-                adaptation_loss=mean_adaptation_module_loss,
-                mean_value_loss=mean_value_loss,
-                mean_surrogate_loss=mean_surrogate_loss
-            )
 
             if RunnerArgs.save_video_interval:
                 self.log_video(it)
 
             self.tot_timesteps += self.num_steps_per_env * self.env.num_envs
-            if logger.every(RunnerArgs.log_freq, "iteration", start_on=1):
-                # if it % Config.log_freq == 0:
-                logger.log_metrics_summary(key_values={"timesteps": self.tot_timesteps, "iterations": it})
-                logger.job_running()
+
+            if it % RunnerArgs.log_freq == 0:
+                now = time.time()
+                self.writer.add_scalar('time/elapsed_s', now - start_time, it)
+                self.writer.add_scalar('time/iter_s', now - epoch_time, it)
+                epoch_time = now
+
+                self.writer.add_scalar('train/adaptation_loss', mean_adaptation_module_loss, it)
+                self.writer.add_scalar('train/value_loss', mean_value_loss, it)
+                self.writer.add_scalar('train/surrogate_loss', mean_surrogate_loss, it)
+                self.writer.add_scalar('train/timesteps', self.tot_timesteps, it)
+
+                for k, vals in train_metrics.items():
+                    if vals:
+                        self.writer.add_scalar(f'train/episode/{k}', np.mean(vals), it)
+                train_metrics.clear()
+
+                for k, vals in eval_metrics.items():
+                    if vals:
+                        self.writer.add_scalar(f'eval/episode/{k}', np.mean(vals), it)
+                eval_metrics.clear()
+
+                if rewbuffer:
+                    self.writer.add_scalar('train/mean_reward', np.mean(rewbuffer), it)
+                    self.writer.add_scalar('train/mean_episode_length', np.mean(lenbuffer), it)
+                if rewbuffer_eval:
+                    self.writer.add_scalar('eval/mean_reward', np.mean(rewbuffer_eval), it)
+                    self.writer.add_scalar('eval/mean_episode_length', np.mean(lenbuffer_eval), it)
+
+                self.writer.flush()
 
             if it % RunnerArgs.save_interval == 0:
-                with logger.Sync():
-                    logger.torch_save(self.alg.actor_critic.state_dict(), f"checkpoints/ac_weights_{it:06d}.pt")
-                    logger.duplicate(f"checkpoints/ac_weights_{it:06d}.pt", f"checkpoints/ac_weights_last.pt")
-
-                    path = f'{MINI_GYM_ROOT_DIR}/tmp/legged_data'
-
-                    os.makedirs(path, exist_ok=True)
-
-                    adaptation_module_path = f'{path}/adaptation_module_latest.jit'
-                    adaptation_module = copy.deepcopy(self.alg.actor_critic.adaptation_module).to('cpu')
-                    traced_script_adaptation_module = torch.jit.script(adaptation_module)
-                    traced_script_adaptation_module.save(adaptation_module_path)
-
-                    body_path = f'{path}/body_latest.jit'
-                    body_model = copy.deepcopy(self.alg.actor_critic.actor_body).to('cpu')
-                    traced_script_body_module = torch.jit.script(body_model)
-                    traced_script_body_module.save(body_path)
-
-                    logger.upload_file(file_path=adaptation_module_path, target_path=f"checkpoints/", once=False)
-                    logger.upload_file(file_path=body_path, target_path=f"checkpoints/", once=False)
+                self._save_checkpoint(it)
 
             self.current_learning_iteration += num_learning_iterations
 
-        with logger.Sync():
-            logger.torch_save(self.alg.actor_critic.state_dict(), f"checkpoints/ac_weights_{it:06d}.pt")
-            logger.duplicate(f"checkpoints/ac_weights_{it:06d}.pt", f"checkpoints/ac_weights_last.pt")
+        self._save_checkpoint(it)
+        self.writer.close()
 
-            path = f'{MINI_GYM_ROOT_DIR}/tmp/legged_data'
+    def _save_checkpoint(self, it):
+        ckpt_dir = os.path.join(self.log_dir, 'checkpoints')
+        os.makedirs(ckpt_dir, exist_ok=True)
 
-            os.makedirs(path, exist_ok=True)
+        weights_path = os.path.join(ckpt_dir, f'ac_weights_{it:06d}.pt')
+        torch.save(self.alg.actor_critic.state_dict(), weights_path)
+        shutil.copy(weights_path, os.path.join(ckpt_dir, 'ac_weights_last.pt'))
 
-            adaptation_module_path = f'{path}/adaptation_module_latest.jit'
-            adaptation_module = copy.deepcopy(self.alg.actor_critic.adaptation_module).to('cpu')
-            traced_script_adaptation_module = torch.jit.script(adaptation_module)
-            traced_script_adaptation_module.save(adaptation_module_path)
+        adaptation_module_path = os.path.join(ckpt_dir, 'adaptation_module_latest.jit')
+        adaptation_module = copy.deepcopy(self.alg.actor_critic.adaptation_module).to('cpu')
+        traced_script_adaptation_module = torch.jit.script(adaptation_module)
+        traced_script_adaptation_module.save(adaptation_module_path)
 
-            body_path = f'{path}/body_latest.jit'
-            body_model = copy.deepcopy(self.alg.actor_critic.actor_body).to('cpu')
-            traced_script_body_module = torch.jit.script(body_model)
-            traced_script_body_module.save(body_path)
-
-            logger.upload_file(file_path=adaptation_module_path, target_path=f"checkpoints/", once=False)
-            logger.upload_file(file_path=body_path, target_path=f"checkpoints/", once=False)
+        body_path = os.path.join(ckpt_dir, 'body_latest.jit')
+        body_model = copy.deepcopy(self.alg.actor_critic.actor_body).to('cpu')
+        traced_script_body_module = torch.jit.script(body_model)
+        traced_script_body_module.save(body_path)
 
     def log_video(self, it):
         if it - self.last_recording_it >= RunnerArgs.save_video_interval:
@@ -276,14 +296,23 @@ class Runner:
         if len(frames) > 0:
             self.env.pause_recording()
             print("LOGGING VIDEO")
-            logger.save_video(frames, f"videos/{it:05d}.mp4", fps=1 / self.env.dt)
+            self._save_video(frames, f'videos/{it:05d}.mp4')
 
         if self.env.num_eval_envs > 0:
             frames = self.env.get_complete_frames_eval()
             if len(frames) > 0:
                 self.env.pause_recording_eval()
                 print("LOGGING EVAL VIDEO")
-                logger.save_video(frames, f"videos/{it:05d}_eval.mp4", fps=1 / self.env.dt)
+                self._save_video(frames, f'videos/{it:05d}_eval.mp4')
+
+    def _save_video(self, frames, relative_path):
+        video_path = os.path.join(self.log_dir, relative_path)
+        os.makedirs(os.path.dirname(video_path), exist_ok=True)
+        try:
+            import imageio
+            imageio.mimwrite(video_path, frames, fps=int(1 / self.env.dt))
+        except ImportError:
+            print("imageio not installed; skipping video save. Run: pip install imageio[ffmpeg]")
 
     def get_inference_policy(self, device=None):
         self.alg.actor_critic.eval()
