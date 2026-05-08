@@ -17,17 +17,15 @@ def class_to_dict(obj) -> dict:
     if not hasattr(obj, "__dict__"):
         return obj
     result = {}
-    for key in dir(obj):
+    for key, val in vars(obj).items():
         if key.startswith("_") or key == "terrain":
             continue
-        element = []
-        val = getattr(obj, key)
+        if callable(val) and not isinstance(val, type):
+            continue
         if isinstance(val, list):
-            for item in val:
-                element.append(class_to_dict(item))
+            result[key] = [class_to_dict(item) for item in val]
         else:
-            element = class_to_dict(val)
-        result[key] = element
+            result[key] = class_to_dict(val)
     return result
 
 

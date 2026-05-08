@@ -40,6 +40,8 @@ def load_env(label, headless=False):
         dirs = glob.glob(f"../runs/{label}/*")
         logdir = sorted(dirs)[0]
 
+    config_go2(Cfg)  # sets terrain proportions to avoid pyramid_sloped_terrain crash
+
     with open(logdir + "/parameters.pkl", 'rb') as file:
         pkl_cfg = pkl.load(file)
         print(pkl_cfg.keys())
@@ -49,7 +51,8 @@ def load_env(label, headless=False):
         for key, value in cfg.items():
             if hasattr(Cfg, key):
                 for key2, value2 in cfg[key].items():
-                    setattr(getattr(Cfg, key), key2, value2)
+                    if not isinstance(value2, dict):
+                        setattr(getattr(Cfg, key), key2, value2)
 
     # turn off DR for evaluation script
     Cfg.domain_rand.push_robots = False
@@ -70,21 +73,23 @@ def load_env(label, headless=False):
     Cfg.env.num_envs = 5
     Cfg.terrain.num_rows = 5
     Cfg.terrain.num_cols = 5
+    Cfg.terrain.terrain_width = 3.0
+    Cfg.terrain.terrain_length = 3.0
     Cfg.terrain.border_size = 0
     Cfg.terrain.center_robots = True
-    Cfg.terrain.center_span = 1
+    Cfg.terrain.center_span = 3
     Cfg.terrain.teleport_robots = True
 
     Cfg.domain_rand.lag_timesteps = 6
     Cfg.domain_rand.randomize_lag_timesteps = True
     # default control_typw is "actuator_net", you can also switch it to "P" to enable joint PD control
-    Cfg.control.control_type = "actuator_net" 
+    Cfg.control.control_type = "actuator_net"
     Cfg.asset.flip_visual_attachments = True
 
 
     from go2_gym.envs.wrappers.history_wrapper import HistoryWrapper
 
-    env = VelocityTrackingEasyEnv(sim_device='cuda:0', headless=False, cfg=Cfg)
+    env = VelocityTrackingEasyEnv(sim_device='cuda:0', headless=headless, cfg=Cfg)
     env = HistoryWrapper(env)
 
     policy = load_policy(logdir)
@@ -92,10 +97,9 @@ def load_env(label, headless=False):
     return env, policy
 
 
-def play_go2(headless=True):
-    # label = "latest-run" to use the most recent training run
-    # label = "gait-conditioned-agility/pretrain-go2/train" for legacy ml_logger runs
-    label = "latest-run"
+def play_go2(headless=False):
+    label = "gait-conditioned-agility/pretrain-go2/train/142238.667503" # for legacy ml_logger runs
+    # label = "latest-run"
 
 
     env, policy = load_env(label, headless=headless)
@@ -110,8 +114,8 @@ def play_go2(headless=True):
     x_vel_cmd, y_vel_cmd, yaw_vel_cmd = 1.5, 0.0, 0.0
     body_height_cmd = 0.0
     step_frequency_cmd = 3.0 #3.0
-    # gait = torch.tensor(gaits["trotting"])
-    gait = torch.tensor(gaits["pronking"])
+    gait = torch.tensor(gaits["trotting"])
+    # gait = torch.tensor(gaits["pronking"])
     footswing_height_cmd = 0.08
     pitch_cmd = 0.0
     roll_cmd = 0.0
